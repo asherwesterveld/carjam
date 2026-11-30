@@ -895,7 +895,11 @@ export const App: React.FC = () => {
             <rect x="11.5" y="1.5" width="3" height="13" rx="0.8" />
           </svg>
           <span className="progress-pill-count">
-            {liveProgressTotals.solved.toLocaleString()}({liveProgressTotals.pctText})
+            {liveProgressTotals.solved.toLocaleString()} ({liveProgressTotals.pctText})
+          </span>
+          <span className="progress-pill-sep">·</span>
+          <span className="progress-pill-star">
+            ★{liveProgressTotals.optimal.toLocaleString()}
           </span>
         </button>
       </header>
