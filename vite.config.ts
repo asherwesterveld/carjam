@@ -18,10 +18,23 @@ function staticRoutesPlugin() {
       mkdirSync(printDir, { recursive: true });
 
       const indexHtml = readFileSync(indexHtmlPath, 'utf8');
+      const printDesc =
+        'Bulk-generate and print exact-scale 56×87 mm Rush Hour challenge cards (9 cards per 3×3 US Letter or A4 sheet) from 443,130 verified 6×6 puzzles, complete with mirrored duplex solution backs, vehicle letters, and scannable QR codes.';
+      const printTitle =
+        'Car Jam — Printable 56×87 mm Rush Hour Card Generator & Print Studio';
       const printHtml = indexHtml
+        .replace(/<title>.*?<\/title>/, `<title>${printTitle}</title>`)
         .replace(
-          /<title>.*?<\/title>/,
-          '<title>Car Jam — Bulk Rush Hour Card Generator &amp; Print Studio</title>'
+          /(<meta\s+name="description"\s+content=")[^"]*(")/s,
+          `$1${printDesc}$2`
+        )
+        .replace(
+          /(<meta\s+property="og:title"\s+content=")[^"]*(")/s,
+          `$1${printTitle}$2`
+        )
+        .replace(
+          /(<meta\s+property="og:description"\s+content=")[^"]*(")/s,
+          `$1${printDesc}$2`
         )
         .replace(
           'href="https://carjam.asherwesterveld.com/"',
