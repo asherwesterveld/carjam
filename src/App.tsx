@@ -738,6 +738,16 @@ export const App: React.FC = () => {
     return [...cards].sort((a, b) => a.moveCount - b.moveCount);
   }, [cards]);
 
+  const liveProgressTotals = useMemo(() => {
+    let solved = 0;
+    let optimal = 0;
+    for (const arr of Object.values(progressData.solvedDb)) solved += arr.length;
+    for (const arr of Object.values(progressData.solvedCustom)) solved += arr.length;
+    for (const arr of Object.values(progressData.optimalDb)) optimal += arr.length;
+    for (const arr of Object.values(progressData.optimalCustom)) optimal += arr.length;
+    return { solved, optimal };
+  }, [progressData]);
+
   const handlePrint = () => {
     window.print();
   };
@@ -750,18 +760,17 @@ export const App: React.FC = () => {
     <div className={`app-root mode-${appMode}`}>
       {/* Top Mode Switcher Bar */}
       <header className="top-nav no-print">
-        <button
-          type="button"
-          className="top-nav-brand"
-          onClick={() => setShowAbout(true)}
-          title="About Car Jam & Credits"
-          aria-label="About Car Jam and credits"
-        >
-          <img src="/logo.svg" alt="Car Jam logo" className="brand-logo sm" />
-          <span className="top-nav-title">Car Jam</span>
-        </button>
+        <div className="top-nav-left">
+          <button
+            type="button"
+            className="top-nav-brand"
+            onClick={() => setShowAbout(true)}
+            title="About Car Jam & Credits"
+            aria-label="About Car Jam and credits"
+          >
+            <img src="/logo.svg" alt="Car Jam logo" className="brand-logo sm" />
+          </button>
 
-        <div className="top-nav-right">
           <nav className="mode-tabs" aria-label="App Mode">
             <button
               type="button"
@@ -778,26 +787,34 @@ export const App: React.FC = () => {
               Bulk &amp; Print
             </button>
           </nav>
-          <button
-            type="button"
-            className="about-icon-btn"
-            onClick={() => setShowProgress(true)}
-            title="Your Progress & Stats"
-            aria-label="Your progress and stats"
-          >
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 16 16"
-              fill="currentColor"
-              aria-hidden="true"
-            >
-              <rect x="1.5" y="9" width="3" height="5.5" rx="0.8" />
-              <rect x="6.5" y="5" width="3" height="9.5" rx="0.8" />
-              <rect x="11.5" y="1.5" width="3" height="13" rx="0.8" />
-            </svg>
-          </button>
         </div>
+
+        <button
+          type="button"
+          className="progress-pill-btn"
+          onClick={() => setShowProgress(true)}
+          title="Your Progress & Stats"
+          aria-label={`Your progress: ${liveProgressTotals.solved} solved, ${liveProgressTotals.optimal} optimal`}
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <rect x="1.5" y="9" width="3" height="5.5" rx="0.8" />
+            <rect x="6.5" y="5" width="3" height="9.5" rx="0.8" />
+            <rect x="11.5" y="1.5" width="3" height="13" rx="0.8" />
+          </svg>
+          <span className="progress-pill-count">
+            {liveProgressTotals.solved.toLocaleString()}
+          </span>
+          <span className="progress-pill-sep">·</span>
+          <span className="progress-pill-star">
+            ★{liveProgressTotals.optimal.toLocaleString()}
+          </span>
+        </button>
       </header>
 
       {appMode === 'single' ? (

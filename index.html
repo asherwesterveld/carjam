@@ -2,7 +2,11 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta id="vp" name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      id="vp"
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
     <script>
       // Normalize phone layouts across browsers: Chrome and Firefox (and their zoom /
       // font-scale settings) report different CSS viewport widths, which made Chrome
@@ -17,8 +21,8 @@
           vp.setAttribute(
             'content',
             isPhone && portrait.matches && shortSide !== 390
-              ? 'width=390'
-              : 'width=device-width, initial-scale=1.0'
+              ? 'width=390, user-scalable=no'
+              : 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no'
           );
         }
         update();
