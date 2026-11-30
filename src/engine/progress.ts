@@ -1,13 +1,23 @@
 import { DIFFICULTY_META, getDifficultyTier } from './catalog';
 import { canonicalBoardKey } from './generator';
 import type { PuzzleDbIndex } from './puzzleDb';
-import type { DifficultyTier, PuzzleCard } from './types';
+import type { Board, DifficultyTier, PuzzleCard } from './types';
 
 const PROGRESS_STORAGE_KEY = 'carjam_progress_v1';
+export const MIN_TRACKED_MOVES = 4;
+export const TOTAL_TRACKED_PUZZLES = 443130; // Sum of m04..m51 in public/db/index.json
+
+export interface SolveRecord {
+  moves: number;
+  bestMoves: number;
+  optimal: boolean;
+  code: string;
+  dbIndex?: number;
+}
 
 export interface ProgressData {
   version: 1;
-  /** Solved permanent DB record indices per move count (e.g. "24": [12, 804]) */
+  /** Solved permanent DB record indices per move count (4..51) */
   solvedDb: Record<string, number[]>;
   /** Optimal-solved DB record indices (exact optimal moves, 0 hints, no solution peek) */
   optimalDb: Record<string, number[]>;
@@ -15,6 +25,8 @@ export interface ProgressData {
   solvedCustom: Record<string, string[]>;
   /** Optimal-solved non-DB canonical board keys per move count */
   optimalCustom: Record<string, string[]>;
+  /** Personal best record keyed by canonicalBoardKey (enables instant share recognition & replay) */
+  bestByKey: Record<string, SolveRecord>;
 }
 
 export interface MoveProgressRow {
@@ -22,6 +34,7 @@ export interface MoveProgressRow {
   solved: number;
   optimal: number;
   total: number;
+  pct: number;
 }
 
 export interface TierProgressSummary {
@@ -33,6 +46,7 @@ export interface TierProgressSummary {
   solved: number;
   optimal: number;
   total: number;
+  pct: number;
   byMove: MoveProgressRow[];
 }
 
@@ -40,7 +54,18 @@ export interface OverallProgressSummary {
   totalSolved: number;
   totalOptimal: number;
   totalPuzzles: number;
+  pct: number;
   tiers: TierProgressSummary[];
+}
+
+export function formatProgressPct(solved: number, total: number): string {
+  if (solved <= 0 || total <= 0) return '0%';
+  if (solved >= total) return '100%';
+  const pct = (solved / total) * 100;
+  if (pct < 0.01) return '<0.01%';
+  if (pct < 1) return `${pct.toFixed(2)}%`;
+  if (pct < 10) return `${pct.toFixed(1)}%`;
+  return `${Math.round(pct)}%`;
 }
 
 export function createEmptyProgress(): ProgressData {
@@ -50,6 +75,7 @@ export function createEmptyProgress(): ProgressData {
     optimalDb: {},
     solvedCustom: {},
     optimalCustom: {},
+    bestByKey: {},
   };
 }
 
@@ -58,9 +84,16 @@ function sanitizeNumberMap(raw: unknown): Record<string, number[]> {
   const out: Record<string, number[]> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const mv = Number(k);
-    if (!Number.isInteger(mv) || mv < 1 || mv > 51 || !Array.isArray(v)) continue;
+    if (!Number.isInteger(mv) || mv < MIN_TRACKED_MOVES || mv > 51 || !Array.isArray(v)) {
+      continue;
+    }
     const nums = Array.from(
-      new Set(v.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0))
+      new Set(
+        v.filter(
+          (n): n is number =>
+            typeof n === 'number' && Number.isInteger(n) && n >= 0
+        )
+      )
     ).sort((a, b) => a - b);
     if (nums.length > 0) out[String(mv)] = nums;
   }
@@ -72,11 +105,49 @@ function sanitizeStringMap(raw: unknown): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     const mv = Number(k);
-    if (!Number.isInteger(mv) || mv < 1 || mv > 51 || !Array.isArray(v)) continue;
+    if (!Number.isInteger(mv) || mv < MIN_TRACKED_MOVES || mv > 51 || !Array.isArray(v)) {
+      continue;
+    }
     const strs = Array.from(
       new Set(v.filter((s): s is string => typeof s === 'string' && s.length > 0))
     ).sort();
     if (strs.length > 0) out[String(mv)] = strs;
+  }
+  return out;
+}
+
+function sanitizeBestByKey(raw: unknown): Record<string, SolveRecord> {
+  if (!raw || typeof raw !== 'object') return {};
+  const out: Record<string, SolveRecord> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!k || !v || typeof v !== 'object') continue;
+    const rec = v as Record<string, unknown>;
+    const moves = Number(rec.moves);
+    const bestMoves = Number(rec.bestMoves);
+    const code = typeof rec.code === 'string' ? rec.code : '';
+    if (
+      !Number.isInteger(moves) ||
+      moves < MIN_TRACKED_MOVES ||
+      moves > 51 ||
+      !Number.isInteger(bestMoves) ||
+      bestMoves < 1 ||
+      !code
+    ) {
+      continue;
+    }
+    const dbIndex =
+      typeof rec.dbIndex === 'number' &&
+      Number.isInteger(rec.dbIndex) &&
+      rec.dbIndex >= 0
+        ? rec.dbIndex
+        : undefined;
+    out[k] = {
+      moves,
+      bestMoves,
+      optimal: Boolean(rec.optimal) || bestMoves <= moves,
+      code,
+      ...(dbIndex !== undefined ? { dbIndex } : {}),
+    };
   }
   return out;
 }
@@ -90,6 +161,7 @@ export function normalizeProgress(raw: unknown): ProgressData {
     optimalDb: sanitizeNumberMap(obj.optimalDb),
     solvedCustom: sanitizeStringMap(obj.solvedCustom),
     optimalCustom: sanitizeStringMap(obj.optimalCustom),
+    bestByKey: sanitizeBestByKey(obj.bestByKey),
   };
 }
 
@@ -111,14 +183,22 @@ export function saveProgress(data: ProgressData): void {
   }
 }
 
-function addUniqueNumber(map: Record<string, number[]>, key: string, val: number): Record<string, number[]> {
+function addUniqueNumber(
+  map: Record<string, number[]>,
+  key: string,
+  val: number
+): Record<string, number[]> {
   const existing = map[key] ?? [];
   if (existing.includes(val)) return map;
   const next = [...existing, val].sort((a, b) => a - b);
   return { ...map, [key]: next };
 }
 
-function addUniqueString(map: Record<string, string[]>, key: string, val: string): Record<string, string[]> {
+function addUniqueString(
+  map: Record<string, string[]>,
+  key: string,
+  val: string
+): Record<string, string[]> {
   const existing = map[key] ?? [];
   if (existing.includes(val)) return map;
   const next = [...existing, val].sort();
@@ -126,42 +206,115 @@ function addUniqueString(map: Record<string, string[]>, key: string, val: string
 }
 
 /**
- * Records a solved puzzle immutably and returns the updated ProgressData.
+ * Records a clean (unassisted) solve immutably and updates personal best move count.
+ * Boards below MIN_TRACKED_MOVES (4) are ignored.
  */
 export function recordSolve(
   current: ProgressData,
   card: PuzzleCard,
+  playerMoves: number,
   isCleanOptimal: boolean
 ): ProgressData {
+  if (card.moveCount < MIN_TRACKED_MOVES) return current;
+
   const mvKey = String(card.moveCount);
-  if (typeof card.dbIndex === 'number' && card.dbIndex >= 0) {
-    const nextSolved = addUniqueNumber(current.solvedDb, mvKey, card.dbIndex);
-    const nextOptimal = isCleanOptimal
-      ? addUniqueNumber(current.optimalDb, mvKey, card.dbIndex)
+  const canon = canonicalBoardKey(card.board);
+  const prevBest = current.bestByKey[canon];
+
+  const effectiveDbIndex = card.dbIndex ?? prevBest?.dbIndex;
+  const nextBestMoves = prevBest
+    ? Math.min(prevBest.bestMoves, playerMoves)
+    : playerMoves;
+  const nextOptimalFlag =
+    Boolean(prevBest?.optimal) || isCleanOptimal || nextBestMoves <= card.moveCount;
+
+  const nextBestRec: SolveRecord = {
+    moves: card.moveCount,
+    bestMoves: nextBestMoves,
+    optimal: nextOptimalFlag,
+    code: prevBest?.code || card.code,
+    ...(effectiveDbIndex !== undefined ? { dbIndex: effectiveDbIndex } : {}),
+  };
+
+  const bestChanged =
+    !prevBest ||
+    prevBest.bestMoves !== nextBestRec.bestMoves ||
+    prevBest.optimal !== nextBestRec.optimal ||
+    prevBest.dbIndex !== nextBestRec.dbIndex;
+
+  const nextBestByKey = bestChanged
+    ? { ...current.bestByKey, [canon]: nextBestRec }
+    : current.bestByKey;
+
+  if (typeof effectiveDbIndex === 'number' && effectiveDbIndex >= 0) {
+    const nextSolved = addUniqueNumber(current.solvedDb, mvKey, effectiveDbIndex);
+    const nextOptimal = nextOptimalFlag
+      ? addUniqueNumber(current.optimalDb, mvKey, effectiveDbIndex)
       : current.optimalDb;
-    if (nextSolved === current.solvedDb && nextOptimal === current.optimalDb) {
+    if (
+      nextSolved === current.solvedDb &&
+      nextOptimal === current.optimalDb &&
+      nextBestByKey === current.bestByKey
+    ) {
       return current;
     }
     return {
       ...current,
       solvedDb: nextSolved,
       optimalDb: nextOptimal,
+      bestByKey: nextBestByKey,
     };
   }
 
-  const canon = canonicalBoardKey(card.board);
   const nextSolved = addUniqueString(current.solvedCustom, mvKey, canon);
-  const nextOptimal = isCleanOptimal
+  const nextOptimal = nextOptimalFlag
     ? addUniqueString(current.optimalCustom, mvKey, canon)
     : current.optimalCustom;
-  if (nextSolved === current.solvedCustom && nextOptimal === current.optimalCustom) {
+  if (
+    nextSolved === current.solvedCustom &&
+    nextOptimal === current.optimalCustom &&
+    nextBestByKey === current.bestByKey
+  ) {
     return current;
   }
   return {
     ...current,
     solvedCustom: nextSolved,
     optimalCustom: nextOptimal,
+    bestByKey: nextBestByKey,
   };
+}
+
+/**
+ * Looks up whether the player has already solved this board (color-independent).
+ */
+export function getPreviousSolve(
+  progress: ProgressData,
+  board: Board
+): SolveRecord | null {
+  const canon = canonicalBoardKey(board);
+  return progress.bestByKey[canon] ?? null;
+}
+
+/**
+ * Returns solved boards that haven't achieved ★ Optimal yet (hardest first).
+ */
+export function getNonOptimalSolves(progress: ProgressData): SolveRecord[] {
+  return Object.values(progress.bestByKey)
+    .filter((r) => !r.optimal && r.moves >= MIN_TRACKED_MOVES)
+    .sort((a, b) => b.moves - a.moves || b.bestMoves - a.bestMoves);
+}
+
+/**
+ * Returns all saved solve records for a specific move count (non-optimal first).
+ */
+export function getSolvesForMoves(
+  progress: ProgressData,
+  moves: number
+): SolveRecord[] {
+  return Object.values(progress.bestByKey)
+    .filter((r) => r.moves === moves)
+    .sort((a, b) => Number(a.optimal) - Number(b.optimal) || b.bestMoves - a.bestMoves);
 }
 
 /**
@@ -195,17 +348,35 @@ export function mergeProgress(a: ProgressData, b: ProgressData): ProgressData {
     return out;
   };
 
+  const mergedBest: Record<string, SolveRecord> = { ...a.bestByKey };
+  for (const [k, rec] of Object.entries(b.bestByKey)) {
+    const prev = mergedBest[k];
+    if (!prev) {
+      mergedBest[k] = rec;
+    } else {
+      const bestMoves = Math.min(prev.bestMoves, rec.bestMoves);
+      mergedBest[k] = {
+        moves: prev.moves,
+        bestMoves,
+        optimal: prev.optimal || rec.optimal || bestMoves <= prev.moves,
+        code: prev.code || rec.code,
+        ...(prev.dbIndex !== undefined
+          ? { dbIndex: prev.dbIndex }
+          : rec.dbIndex !== undefined
+            ? { dbIndex: rec.dbIndex }
+            : {}),
+      };
+    }
+  }
+
   return {
     version: 1,
     solvedDb: mergeNumMaps(a.solvedDb, b.solvedDb),
     optimalDb: mergeNumMaps(a.optimalDb, b.optimalDb),
     solvedCustom: mergeStrMaps(a.solvedCustom, b.solvedCustom),
     optimalCustom: mergeStrMaps(a.optimalCustom, b.optimalCustom),
+    bestByKey: mergedBest,
   };
-}
-
-export function getSolvedDbIndices(progress: ProgressData, moves: number): Set<number> {
-  return new Set(progress.solvedDb[String(moves)] ?? []);
 }
 
 const BACKUP_PREFIX = 'CARJAM-PROGRESS-V1:';
@@ -264,9 +435,12 @@ export function computeProgressSummary(
     grandmaster: [],
   };
 
-  for (let m = 1; m <= 51; m++) {
+  let totalFromIndex = 0;
+
+  for (let m = MIN_TRACKED_MOVES; m <= 51; m++) {
     const key = String(m);
     const total = dbIndex?.counts[key] ?? 0;
+    totalFromIndex += total;
     const solved =
       (progress.solvedDb[key]?.length ?? 0) +
       (progress.solvedCustom[key]?.length ?? 0);
@@ -274,12 +448,17 @@ export function computeProgressSummary(
       (progress.optimalDb[key]?.length ?? 0) +
       (progress.optimalCustom[key]?.length ?? 0);
     const tier = getDifficultyTier(m);
-    byTier[tier].push({ moves: m, solved, optimal, total });
+    byTier[tier].push({
+      moves: m,
+      solved,
+      optimal,
+      total,
+      pct: total > 0 ? Math.min(100, (solved / total) * 100) : 0,
+    });
   }
 
   let totalSolved = 0;
   let totalOptimal = 0;
-  let totalPuzzles = dbIndex?.total ?? 443267;
 
   const tiers: TierProgressSummary[] = TIER_ORDER.map((tier) => {
     const meta = DIFFICULTY_META[tier];
@@ -293,23 +472,23 @@ export function computeProgressSummary(
       tier,
       label: meta.label,
       color: meta.color,
-      minMoves: tier === 'beginner' ? 1 : meta.minMoves,
+      minMoves: meta.minMoves,
       maxMoves: meta.maxMoves,
       solved,
       optimal,
       total,
+      pct: total > 0 ? Math.min(100, (solved / total) * 100) : 0,
       byMove: rows,
     };
   });
 
-  if (dbIndex) {
-    totalPuzzles = dbIndex.total;
-  }
+  const totalPuzzles = dbIndex ? totalFromIndex : TOTAL_TRACKED_PUZZLES;
 
   return {
     totalSolved,
     totalOptimal,
     totalPuzzles,
+    pct: totalPuzzles > 0 ? Math.min(100, (totalSolved / totalPuzzles) * 100) : 0,
     tiers,
   };
 }

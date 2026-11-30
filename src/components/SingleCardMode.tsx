@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { DIFFICULTY_META, HERO_ID, applyMove } from '../engine/catalog';
+import type { SolveRecord } from '../engine/progress';
 import { solveBoard } from '../engine/solver';
 import type { Board, DifficultyTier, PuzzleCard, VehicleId } from '../engine/types';
 import type { MoveMode } from './GeneratorControls';
@@ -29,7 +30,8 @@ interface SingleCardModeProps {
   onCancel: () => void;
   onOpenSolution: (card: PuzzleCard) => void;
   onLookupCode: (code: string) => string | null;
-  onCardSolved: (card: PuzzleCard, isCleanOptimal: boolean) => void;
+  onCardSolved: (card: PuzzleCard, playerMoves: number, isCleanOptimal: boolean) => void;
+  previousSolve: SolveRecord | null;
 }
 
 const TIERS: Array<{ tier: DifficultyTier; shortLabel: string }> = [
@@ -57,6 +59,7 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
   onOpenSolution,
   onLookupCode,
   onCardSolved,
+  previousSolve,
 }) => {
   const [playBoard, setPlayBoard] = useState<Board | null>(null);
   const [playerMoves, setPlayerMoves] = useState(0);
@@ -69,6 +72,7 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
   const [showScanner, setShowScanner] = useState(false);
   const [showShare, setShowShare] = useState(false);
   const [solvedCopied, setSolvedCopied] = useState(false);
+  const [prevSharedCopied, setPrevSharedCopied] = useState(false);
   const [solvedDismissed, setSolvedDismissed] = useState(false);
   const recordedSolveForRef = useRef<string | null>(null);
 
@@ -80,22 +84,26 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
     setViewedSolution(false);
     setHighlightedId(undefined);
     setSolvedCopied(false);
+    setPrevSharedCopied(false);
     setSolvedDismissed(false);
+    recordedSolveForRef.current = null;
   }
 
   const displayedBoard = playBoard ?? card?.board ?? null;
   const heroCar = displayedBoard?.vehicles.find((v) => v.id === HERO_ID);
   const isSolved = heroCar?.col === 4;
+  const usedAssistance = hintsUsed > 0 || viewedSolution;
   const isOptimalSolve = Boolean(card && isSolved && playerMoves === card.moveCount);
-  const isCleanOptimal = Boolean(isOptimalSolve && !viewedSolution && hintsUsed === 0);
+  const isCleanOptimal = Boolean(isOptimalSolve && !usedAssistance);
 
+  // Strict tracking: only unassisted solves (0 hints, no solution peek) count toward progress
   useEffect(() => {
-    if (!card || !isSolved || isGenerating) return;
-    const solveKey = `${card.id}:${isCleanOptimal ? 'opt' : 'std'}`;
+    if (!card || !isSolved || isGenerating || usedAssistance) return;
+    const solveKey = `${card.id}:${playerMoves}`;
     if (recordedSolveForRef.current === solveKey) return;
     recordedSolveForRef.current = solveKey;
-    onCardSolved(card, isCleanOptimal);
-  }, [card, isSolved, isGenerating, isCleanOptimal, onCardSolved]);
+    onCardSolved(card, playerMoves, isCleanOptimal);
+  }, [card, isSolved, isGenerating, usedAssistance, playerMoves, isCleanOptimal, onCardSolved]);
 
   const diff = card ? DIFFICULTY_META[card.difficulty] : null;
 
@@ -202,6 +210,46 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
     document.body.removeChild(el);
     setSolvedCopied(true);
     window.setTimeout(() => setSolvedCopied(false), 1800);
+  };
+
+  const handleSharePreviousResult = async () => {
+    if (!card || !diff || !previousSolve) return;
+    const starText = previousSolve.optimal ? ' (★ Optimal!)' : ` (optimal: ${card.moveCount})`;
+    const shareText = `I already solved this ${diff.label} Car Jam puzzle in ${previousSolve.bestMoves} moves${starText} — try to beat it:`;
+
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Car Jam (${card.moveCount} Moves)`,
+          text: shareText,
+          url: shareUrl,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+      }
+    }
+
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(`${shareText} ${shareUrl}`);
+      } else {
+        throw new Error('no clipboard');
+      }
+    } catch {
+      const el = document.createElement('textarea');
+      el.value = `${shareText} ${shareUrl}`;
+      el.setAttribute('readonly', '');
+      el.style.position = 'fixed';
+      el.style.opacity = '0';
+      document.body.appendChild(el);
+      el.select();
+      el.setSelectionRange(0, el.value.length);
+      document.execCommand('copy');
+      document.body.removeChild(el);
+    }
+    setPrevSharedCopied(true);
+    window.setTimeout(() => setPrevSharedCopied(false), 1800);
   };
 
   const handleSolvedShare = async () => {
@@ -387,6 +435,23 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
 
         {/* Main Playable 6x6 Board (fills full vertical space on laptop/iPad) */}
         <section className="single-board-area">
+          {previousSolve && !isSolved && !isGenerating && (
+            <div className="prev-solve-pill">
+              <span>
+                {previousSolve.optimal
+                  ? `✓ Solved in ${previousSolve.bestMoves} mv ★`
+                  : `✓ Best: ${previousSolve.bestMoves} / ${previousSolve.moves} mv`}
+              </span>
+              <button
+                type="button"
+                className="prev-solve-share-btn"
+                onClick={handleSharePreviousResult}
+              >
+                {prevSharedCopied ? '✓ Copied' : 'Share Result'}
+              </button>
+            </div>
+          )}
+
           {isGenerating && (
             <div className="single-loading-overlay">
               <span>Generating live puzzle…</span>
@@ -496,21 +561,23 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
         >
           <div className="solved-card" onClick={(e) => e.stopPropagation()}>
             <div className="solved-header">
-              <span className="solved-emoji">🎉</span>
+              <span className="solved-emoji">
+                {usedAssistance ? '💡' : '🎉'}
+              </span>
               <div>
                 <h3>
-                  Solved in {playerMoves} move
+                  {usedAssistance ? 'Completed' : 'Solved'} in {playerMoves} move
                   {playerMoves === 1 ? '' : 's'}!
                 </h3>
                 <p className="solved-sub">
                   Optimal: {card.moveCount} moves
-                  {isOptimalSolve && !viewedSolution && hintsUsed === 0 && (
+                  {isCleanOptimal && (
                     <span className="solved-optimal-pill">★ Optimal!</span>
                   )}
                 </p>
-                {(hintsUsed > 0 || viewedSolution) && (
+                {usedAssistance && (
                   <div className="solved-sneaky-pill">
-                    {getSolvedScreenNote()}
+                    {getSolvedScreenNote()} · Not counted toward progress (tap Replay to solve unassisted)
                   </div>
                 )}
               </div>

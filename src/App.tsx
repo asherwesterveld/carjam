@@ -20,11 +20,15 @@ import { DIFFICULTY_META, getDifficultyTier } from './engine/catalog';
 import { decodeBoard, encodeBoard } from './engine/codec';
 import { canonicalBoardKey } from './engine/generator';
 import {
+  TOTAL_TRACKED_PUZZLES,
   createEmptyProgress,
+  formatProgressPct,
+  getPreviousSolve,
   loadProgress,
   recordSolve,
   saveProgress,
   type ProgressData,
+  type SolveRecord,
 } from './engine/progress';
 import { pickBulkFromPuzzleDb, pickFromPuzzleDb } from './engine/puzzleDb';
 import { solveBoard } from './engine/solver';
@@ -65,7 +69,17 @@ type AppMode = 'single' | 'bulk';
 const QR_BASE_URL = 'https://carjam.asherwesterveld.com';
 const PRINT_PREFS_STORAGE_KEY = 'carjam_print_prefs_v1';
 const SEEN_BOARDS_STORAGE_KEY = 'carjam_seen_boards_v1';
+const SKIP_SOLVED_STORAGE_KEY = 'carjam_skip_solved_v1';
 const MAX_PERSISTED_SEEN = 150;
+
+function loadSkipSolvedPref(): boolean {
+  try {
+    const raw = window.localStorage.getItem(SKIP_SOLVED_STORAGE_KEY);
+    return raw === null ? true : raw !== '0';
+  } catch {
+    return true;
+  }
+}
 
 function loadSeenBoardKeys(): Set<string> {
   try {
@@ -297,12 +311,25 @@ export const App: React.FC = () => {
   const [progressData, setProgressData] = useState<ProgressData>(loadProgress);
   const progressRef = useRef<ProgressData>(progressData);
   progressRef.current = progressData;
+  const [skipSolvedOnNewGame, setSkipSolvedOnNewGameState] =
+    useState<boolean>(loadSkipSolvedPref);
+  const skipSolvedRef = useRef<boolean>(skipSolvedOnNewGame);
+  skipSolvedRef.current = skipSolvedOnNewGame;
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
+  const setSkipSolvedOnNewGame = useCallback((v: boolean) => {
+    setSkipSolvedOnNewGameState(v);
+    try {
+      window.localStorage.setItem(SKIP_SOLVED_STORAGE_KEY, v ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const handleCardSolved = useCallback(
-    (card: PuzzleCard, isCleanOptimal: boolean) => {
+    (card: PuzzleCard, playerMoves: number, isCleanOptimal: boolean) => {
       setProgressData((prev) => {
-        const next = recordSolve(prev, card, isCleanOptimal);
+        const next = recordSolve(prev, card, playerMoves, isCleanOptimal);
         if (next !== prev) saveProgress(next);
         return next;
       });
@@ -522,7 +549,13 @@ export const App: React.FC = () => {
       setProgress({ completed: 0, total: 1 });
 
       const seenCopy = new Set(singleSeenKeysRef.current);
-      pickFromPuzzleDb(11, 18, seenCopy, 1, progressRef.current.solvedDb).then((dbCard) => {
+      pickFromPuzzleDb(
+        11,
+        18,
+        seenCopy,
+        1,
+        skipSolvedRef.current ? progressRef.current.solvedDb : undefined
+      ).then((dbCard) => {
         if (reqId !== requestIdRef.current) return;
         if (dbCard) {
           recordSeenBoard(dbCard);
@@ -568,7 +601,7 @@ export const App: React.FC = () => {
       targetMax,
       seenCopy,
       1,
-      progressRef.current.solvedDb
+      skipSolvedRef.current ? progressRef.current.solvedDb : undefined
     ).then((dbCard) => {
       if (reqId !== requestIdRef.current) return;
       if (dbCard) {
@@ -734,6 +767,33 @@ export const App: React.FC = () => {
     return null;
   };
 
+  const handlePlaySavedBoard = useCallback(
+    (rec: SolveRecord) => {
+      const board = decodeBoard(rec.code);
+      if (!board) return;
+      const sol = solveBoard(board);
+      if (!sol.solvable) return;
+      const code = encodeBoard(board);
+      const card: PuzzleCard = {
+        id: `${code}-replay-${Date.now()}`,
+        cardNumber: 1,
+        code,
+        board,
+        moves: sol.moves,
+        moveCount: sol.moveCount,
+        difficulty: getDifficultyTier(sol.moveCount),
+        ...(rec.dbIndex !== undefined ? { dbIndex: rec.dbIndex } : {}),
+      };
+      requestIdRef.current += 1;
+      setIsGenerating(false);
+      setSingleCard(card);
+      syncControlsToCard(card);
+      setAppMode('single');
+      setShowProgress(false);
+    },
+    [syncControlsToCard]
+  );
+
   const displayCards = useMemo(() => {
     return [...cards].sort((a, b) => a.moveCount - b.moveCount);
   }, [cards]);
@@ -745,8 +805,17 @@ export const App: React.FC = () => {
     for (const arr of Object.values(progressData.solvedCustom)) solved += arr.length;
     for (const arr of Object.values(progressData.optimalDb)) optimal += arr.length;
     for (const arr of Object.values(progressData.optimalCustom)) optimal += arr.length;
-    return { solved, optimal };
+    return {
+      solved,
+      optimal,
+      pctText: formatProgressPct(solved, TOTAL_TRACKED_PUZZLES),
+    };
   }, [progressData]);
+
+  const currentPreviousSolve = useMemo(
+    () => (singleCard ? getPreviousSolve(progressData, singleCard.board) : null),
+    [progressData, singleCard]
+  );
 
   const handlePrint = () => {
     window.print();
@@ -810,6 +879,7 @@ export const App: React.FC = () => {
           <span className="progress-pill-count">
             {liveProgressTotals.solved.toLocaleString()}
           </span>
+          <span className="progress-pill-pct">{liveProgressTotals.pctText}</span>
           <span className="progress-pill-sep">·</span>
           <span className="progress-pill-star">
             ★{liveProgressTotals.optimal.toLocaleString()}
@@ -840,6 +910,7 @@ export const App: React.FC = () => {
           onOpenSolution={(c) => setSelectedCard(c)}
           onLookupCode={handleLookupCode}
           onCardSolved={handleCardSolved}
+          previousSolve={currentPreviousSolve}
         />
       ) : (
         <div className="app-shell">
@@ -1040,6 +1111,9 @@ export const App: React.FC = () => {
         <Suspense fallback={null}>
           <ProgressModal
             progress={progressData}
+            skipSolvedOnNewGame={skipSolvedOnNewGame}
+            setSkipSolvedOnNewGame={setSkipSolvedOnNewGame}
+            onPlaySavedBoard={handlePlaySavedBoard}
             onReplaceProgress={handleReplaceProgress}
             onResetProgress={handleResetProgress}
             onClose={() => setShowProgress(false)}

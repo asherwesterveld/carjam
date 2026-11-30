@@ -172,11 +172,11 @@ describe('Rush Hour Engine', () => {
     const cardB = { ...cardA, id: 'c2', moveCount: 51, difficulty: 'grandmaster' as const, dbIndex: 0 };
 
     let p1 = createEmptyProgress();
-    p1 = recordSolve(p1, cardA, false);
-    p1 = recordSolve(p1, cardA, true); // upgrading to optimal keeps solved count at 1
+    p1 = recordSolve(p1, cardA, 11, false);
+    p1 = recordSolve(p1, cardA, 8, true); // upgrading to optimal keeps solved count at 1
 
     let p2 = createEmptyProgress();
-    p2 = recordSolve(p2, cardB, true);
+    p2 = recordSolve(p2, cardB, 51, true);
 
     const exported = exportProgressString(p2);
     expect(exported.startsWith('CARJAM-PROGRESS-V1:')).toBe(true);
