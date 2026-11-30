@@ -38,11 +38,13 @@ export const AboutModal: React.FC<AboutModalProps> = ({ onClose }) => {
 
         <div className="about-body">
           <p>
-            <strong>Car Jam</strong> is a free, live 6×6 sliding traffic puzzle
+            <strong>Car Jam</strong> is a free 6×6 sliding traffic puzzle
             player and exact-scale (56 × 87 mm) printable challenge card
-            generator. Every board is solved and verified in your browser for
-            exact optimal slide counts (1–51 moves) within standard 16-vehicle
-            physical board limits.
+            generator featuring all 443,130 verified ThinkFun-compatible boards
+            (4–51 optimal slide moves).{' '}
+            <a href="/guide/" style={{ color: '#60a5fa', fontWeight: 700 }}>
+              Read the 51-Move &amp; Print Guide →
+            </a>
           </p>
 
           <h3>Credits &amp; Attribution</h3>
