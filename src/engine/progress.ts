@@ -297,6 +297,27 @@ export function getPreviousSolve(
 }
 
 /**
+ * Returns all saved solve records (hardest first).
+ */
+export function getAllSolves(progress: ProgressData): SolveRecord[] {
+  return Object.values(progress.bestByKey).filter(
+    (r) => r.moves >= MIN_TRACKED_MOVES
+  );
+}
+
+/**
+ * Returns all saved solve records belonging to a specific difficulty tier.
+ */
+export function getSolvesForTier(
+  progress: ProgressData,
+  tier: DifficultyTier
+): SolveRecord[] {
+  return Object.values(progress.bestByKey).filter(
+    (r) => r.moves >= MIN_TRACKED_MOVES && getDifficultyTier(r.moves) === tier
+  );
+}
+
+/**
  * Returns solved boards that haven't achieved ★ Optimal yet (hardest first).
  */
 export function getNonOptimalSolves(progress: ProgressData): SolveRecord[] {

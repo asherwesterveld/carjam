@@ -280,6 +280,60 @@ export async function pickFromPuzzleDb(
 }
 
 /**
+ * Loads a specific puzzle by its permanent (moves, dbIndex) coordinate via a 16-byte Range fetch.
+ */
+export async function loadCardByDbIndex(
+  moves: number,
+  dbIndex: number
+): Promise<PuzzleCard | null> {
+  const idx = await loadDbIndex();
+  const totalCount = idx?.counts[String(moves)] ?? 0;
+  if (dbIndex < 0 || dbIndex >= totalCount) return null;
+
+  let recBytes: Uint8Array | null = null;
+  const cachedFull = fullFileCache.get(moves);
+  if (cachedFull && (dbIndex + 1) * RECORD_SIZE <= cachedFull.byteLength) {
+    recBytes = cachedFull.subarray(
+      dbIndex * RECORD_SIZE,
+      (dbIndex + 1) * RECORD_SIZE
+    );
+  } else {
+    const startByte = dbIndex * RECORD_SIZE;
+    const endByte = startByte + RECORD_SIZE - 1;
+    try {
+      const res = await fetch(moveFileUrl(moves), {
+        headers: { Range: `bytes=${startByte}-${endByte}` },
+      });
+      if (!res.ok && res.status !== 206) return null;
+      const raw = new Uint8Array(await res.arrayBuffer());
+      recBytes =
+        res.status === 200 && raw.byteLength >= endByte + 1
+          ? raw.subarray(startByte, endByte + 1)
+          : raw.subarray(0, RECORD_SIZE);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!recBytes || recBytes.byteLength < RECORD_SIZE) return null;
+  const board = decodeRecordToBoard(recBytes);
+  const sol = solveBoard(board, 150000);
+  if (!sol.solvable) return null;
+
+  const code = encodeBoard(board);
+  return {
+    id: `${code}-db-${dbIndex}`,
+    cardNumber: dbIndex + 1,
+    code,
+    board,
+    moves: sol.moves,
+    moveCount: sol.moveCount,
+    difficulty: getDifficultyTier(sol.moveCount),
+    dbIndex,
+  };
+}
+
+/**
  * Picks a stratified bulk deck from the static database in milliseconds.
  */
 export async function pickBulkFromPuzzleDb(

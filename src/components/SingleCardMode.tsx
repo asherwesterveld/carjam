@@ -559,7 +559,10 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
           aria-modal="true"
           aria-label="Puzzle solved"
         >
-          <div className="solved-card" onClick={(e) => e.stopPropagation()}>
+          <div
+            className={`solved-card ${usedAssistance ? 'assisted' : ''}`}
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="solved-header">
               <span className="solved-emoji">
                 {usedAssistance ? '💡' : '🎉'}
@@ -575,13 +578,15 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
                     <span className="solved-optimal-pill">★ Optimal!</span>
                   )}
                 </p>
-                {usedAssistance && (
-                  <div className="solved-sneaky-pill">
-                    {getSolvedScreenNote()} · Not counted toward progress (tap Replay to solve unassisted)
-                  </div>
-                )}
               </div>
             </div>
+
+            {usedAssistance && (
+              <div className="solved-assist-banner">
+                <strong>{getSolvedScreenNote()}</strong>
+                <span>Not counted toward progress — tap Replay to solve unassisted</span>
+              </div>
+            )}
 
             {shareUrl && (
               <div className="solved-qr-section">

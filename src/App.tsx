@@ -30,7 +30,11 @@ import {
   type ProgressData,
   type SolveRecord,
 } from './engine/progress';
-import { pickBulkFromPuzzleDb, pickFromPuzzleDb } from './engine/puzzleDb';
+import {
+  loadCardByDbIndex,
+  pickBulkFromPuzzleDb,
+  pickFromPuzzleDb,
+} from './engine/puzzleDb';
 import { solveBoard } from './engine/solver';
 import type { PuzzleCard } from './engine/types';
 import type { WorkerRequest, WorkerResponse } from './worker/generator.worker';
@@ -794,6 +798,20 @@ export const App: React.FC = () => {
     [syncControlsToCard]
   );
 
+  const handlePlayDbBoard = useCallback(
+    async (moves: number, dbIndex: number) => {
+      const card = await loadCardByDbIndex(moves, dbIndex);
+      if (!card) return;
+      requestIdRef.current += 1;
+      setIsGenerating(false);
+      setSingleCard(card);
+      syncControlsToCard(card);
+      setAppMode('single');
+      setShowProgress(false);
+    },
+    [syncControlsToCard]
+  );
+
   const displayCards = useMemo(() => {
     return [...cards].sort((a, b) => a.moveCount - b.moveCount);
   }, [cards]);
@@ -877,12 +895,7 @@ export const App: React.FC = () => {
             <rect x="11.5" y="1.5" width="3" height="13" rx="0.8" />
           </svg>
           <span className="progress-pill-count">
-            {liveProgressTotals.solved.toLocaleString()}
-          </span>
-          <span className="progress-pill-pct">{liveProgressTotals.pctText}</span>
-          <span className="progress-pill-sep">·</span>
-          <span className="progress-pill-star">
-            ★{liveProgressTotals.optimal.toLocaleString()}
+            {liveProgressTotals.solved.toLocaleString()}({liveProgressTotals.pctText})
           </span>
         </button>
       </header>
@@ -1114,6 +1127,7 @@ export const App: React.FC = () => {
             skipSolvedOnNewGame={skipSolvedOnNewGame}
             setSkipSolvedOnNewGame={setSkipSolvedOnNewGame}
             onPlaySavedBoard={handlePlaySavedBoard}
+            onPlayDbBoard={handlePlayDbBoard}
             onReplaceProgress={handleReplaceProgress}
             onResetProgress={handleResetProgress}
             onClose={() => setShowProgress(false)}
