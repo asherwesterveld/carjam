@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { DIFFICULTY_META, HERO_ID, applyMove } from '../engine/catalog';
 import { solveBoard } from '../engine/solver';
 import type { Board, DifficultyTier, PuzzleCard, VehicleId } from '../engine/types';
@@ -29,6 +29,7 @@ interface SingleCardModeProps {
   onCancel: () => void;
   onOpenSolution: (card: PuzzleCard) => void;
   onLookupCode: (code: string) => string | null;
+  onCardSolved: (card: PuzzleCard, isCleanOptimal: boolean) => void;
 }
 
 const TIERS: Array<{ tier: DifficultyTier; shortLabel: string }> = [
@@ -55,6 +56,7 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
   onCancel,
   onOpenSolution,
   onLookupCode,
+  onCardSolved,
 }) => {
   const [playBoard, setPlayBoard] = useState<Board | null>(null);
   const [playerMoves, setPlayerMoves] = useState(0);
@@ -68,6 +70,7 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
   const [showShare, setShowShare] = useState(false);
   const [solvedCopied, setSolvedCopied] = useState(false);
   const [solvedDismissed, setSolvedDismissed] = useState(false);
+  const recordedSolveForRef = useRef<string | null>(null);
 
   if (card && card.id !== lastCardId) {
     setLastCardId(card.id);
@@ -84,6 +87,15 @@ export const SingleCardMode: React.FC<SingleCardModeProps> = ({
   const heroCar = displayedBoard?.vehicles.find((v) => v.id === HERO_ID);
   const isSolved = heroCar?.col === 4;
   const isOptimalSolve = Boolean(card && isSolved && playerMoves === card.moveCount);
+  const isCleanOptimal = Boolean(isOptimalSolve && !viewedSolution && hintsUsed === 0);
+
+  useEffect(() => {
+    if (!card || !isSolved || isGenerating) return;
+    const solveKey = `${card.id}:${isCleanOptimal ? 'opt' : 'std'}`;
+    if (recordedSolveForRef.current === solveKey) return;
+    recordedSolveForRef.current = solveKey;
+    onCardSolved(card, isCleanOptimal);
+  }, [card, isSolved, isGenerating, isCleanOptimal, onCardSolved]);
 
   const diff = card ? DIFFICULTY_META[card.difficulty] : null;
 

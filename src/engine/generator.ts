@@ -626,12 +626,13 @@ function generateWithReverseBfs(
       }
       const chosen = shuffledBasins[basinCursor++];
       const base = chosen.pieces.map((p) => ({ ...p }));
-      // Always apply at least 1 mutation (never emit an unmutated seed!)
       const numMutations =
         minMoves >= 48
-          ? 1 + randInt(2) // 1–2 mutations for ultra-rare 48–51 moves
+          ? attempt < 4
+            ? randInt(2)
+            : 1 + randInt(2)
           : isGrandMaster
-            ? 2 + randInt(3) // 2–4 mutations for 34–47 moves
+            ? 1 + randInt(3) // 1–3 mutations for 34–47 moves
             : 3 + randInt(5); // 3–7 heavy mutations for 24–33 moves
       let mutated = base;
       for (let m = 0; m < numMutations; m++) {
@@ -655,7 +656,7 @@ function generateWithReverseBfs(
   let stagnant = 0;
 
   // Enforce fresh topology during early attempts, then relax quickly so high-move targets stay fast
-  const strictTopoUntil = minMoves >= 46 ? 15 : 60;
+  const strictTopoUntil = minMoves >= 45 ? 0 : 40;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (shouldAbort?.()) return null;

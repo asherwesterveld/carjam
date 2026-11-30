@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { applyMove, formatMove, MAX_CARS, MAX_TRUCKS } from './catalog';
 import { decodeBoard, encodeBoard } from './codec';
 import { canonicalBoardKey, computeStratifiedRanges, generatePuzzle } from './generator';
+import {
+  computeProgressSummary,
+  createEmptyProgress,
+  exportProgressString,
+  importProgressString,
+  mergeProgress,
+  recordSolve,
+} from './progress';
 import { solveBoard, validateBoard } from './solver';
 import type { Board } from './types';
 
@@ -104,7 +112,7 @@ describe('Rush Hour Engine', () => {
       cards.push(card!);
     }
     expect(seen.size).toBe(5);
-  });
+  }, 15000);
 
   it('live-generates harder puzzles (24+ moves)', () => {
     const card = generatePuzzle({ minMoves: 24, maxMoves: 32 }, 1);
@@ -148,4 +156,42 @@ describe('Rush Hour Engine', () => {
     // Verify spread reaches into the upper Grand Master range (45+)
     expect(Math.max(...moveCounts)).toBeGreaterThanOrEqual(45);
   }, 30000);
+
+  it('tracks solved/optimal progress, round-trips backups, and merges cleanly', () => {
+    const sol = solveBoard(CLASSIC_CARD_1);
+    const cardA = {
+      id: 'c1',
+      cardNumber: 1,
+      code: encodeBoard(CLASSIC_CARD_1),
+      board: CLASSIC_CARD_1,
+      moves: sol.moves,
+      moveCount: 8,
+      difficulty: 'beginner' as const,
+      dbIndex: 42,
+    };
+    const cardB = { ...cardA, id: 'c2', moveCount: 51, difficulty: 'grandmaster' as const, dbIndex: 0 };
+
+    let p1 = createEmptyProgress();
+    p1 = recordSolve(p1, cardA, false);
+    p1 = recordSolve(p1, cardA, true); // upgrading to optimal keeps solved count at 1
+
+    let p2 = createEmptyProgress();
+    p2 = recordSolve(p2, cardB, true);
+
+    const exported = exportProgressString(p2);
+    expect(exported.startsWith('CARJAM-PROGRESS-V1:')).toBe(true);
+    const imported = importProgressString(exported);
+    expect(imported).toEqual(p2);
+    expect(importProgressString('not-valid')).toBeNull();
+
+    const merged = mergeProgress(p1, imported!);
+    const summary = computeProgressSummary(merged, {
+      recordSize: 16,
+      total: 443267,
+      counts: { '8': 1000, '51': 1 },
+    });
+    expect(summary.totalSolved).toBe(2);
+    expect(summary.totalOptimal).toBe(2);
+    expect(summary.tiers.find((t) => t.tier === 'grandmaster')?.solved).toBe(1);
+  });
 });

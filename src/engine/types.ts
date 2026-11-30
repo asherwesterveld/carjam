@@ -62,6 +62,8 @@ export interface PuzzleCard {
   moves: Move[];
   moveCount: number;
   difficulty: DifficultyTier;
+  /** Permanent 0-based index inside /db/mXX.bin when loaded from the static puzzle database */
+  dbIndex?: number;
 }
 
 export interface GenerateOptions {

@@ -22,8 +22,13 @@ const CHUNK_RECORDS = 256; // 4,096 bytes per HTTP Range request
 let indexPromise: Promise<PuzzleDbIndex | null> | null = null;
 let cachedIndex: PuzzleDbIndex | null = null;
 
-// Per-move-count shuffled queue of 16-byte records ready to deal in 0ms
-const recordPools = new Map<number, Uint8Array[]>();
+interface IndexedRecord {
+  index: number;
+  bytes: Uint8Array;
+}
+
+// Per-move-count shuffled queue of indexed 16-byte records ready to deal in 0ms
+const recordPools = new Map<number, IndexedRecord[]>();
 // Track which chunk indices were already fetched per move count so we cycle the whole file
 const fetchedChunks = new Map<number, Set<number>>();
 // Small files (<= 256 records) are cached in full after 1 fetch
@@ -103,11 +108,14 @@ function moveFileUrl(moves: number): string {
   return `/db/m${String(moves).padStart(2, '0')}.bin`;
 }
 
-function splitRecords(bytes: Uint8Array): Uint8Array[] {
+function splitRecords(bytes: Uint8Array, startRecordIndex: number): IndexedRecord[] {
   const count = Math.floor(bytes.byteLength / RECORD_SIZE);
-  const out: Uint8Array[] = new Array(count);
+  const out: IndexedRecord[] = new Array(count);
   for (let i = 0; i < count; i++) {
-    out[i] = bytes.subarray(i * RECORD_SIZE, (i + 1) * RECORD_SIZE);
+    out[i] = {
+      index: startRecordIndex + i,
+      bytes: bytes.subarray(i * RECORD_SIZE, (i + 1) * RECORD_SIZE),
+    };
   }
   return shuffleInPlace(out);
 }
@@ -128,7 +136,7 @@ async function refillPool(moves: number, totalCount: number): Promise<boolean> {
         return false;
       }
     }
-    recordPools.set(moves, splitRecords(buf));
+    recordPools.set(moves, splitRecords(buf, 0));
     return true;
   }
 
@@ -170,7 +178,7 @@ async function refillPool(moves: number, totalCount: number): Promise<boolean> {
       res.status === 200 && raw.byteLength > endByte - startByte + 1
         ? raw.subarray(startByte, endByte + 1)
         : raw;
-    recordPools.set(moves, splitRecords(slice));
+    recordPools.set(moves, splitRecords(slice, startRecord));
     return true;
   } catch {
     return false;
@@ -181,9 +189,10 @@ async function pickForExactMoves(
   moves: number,
   totalCount: number,
   existingKeys: Set<string>,
-  cardNumber: number
+  cardNumber: number,
+  solvedIndices?: Set<number>
 ): Promise<PuzzleCard | null> {
-  // Try up to 2 chunk refills to find an unseen puzzle
+  // Try up to 2 chunk refills to find an unseen & unsolved puzzle
   for (let refill = 0; refill < 2; refill++) {
     let pool = recordPools.get(moves);
     if (!pool || pool.length === 0) {
@@ -195,7 +204,9 @@ async function pickForExactMoves(
 
     while (pool.length > 0) {
       const rec = pool.pop()!;
-      const board = decodeRecordToBoard(rec);
+      if (solvedIndices?.has(rec.index)) continue;
+
+      const board = decodeRecordToBoard(rec.bytes);
       const key = canonicalBoardKey(board);
       if (existingKeys.has(key)) continue;
 
@@ -212,6 +223,7 @@ async function pickForExactMoves(
         moves: sol.moves,
         moveCount: sol.moveCount,
         difficulty: getDifficultyTier(sol.moveCount),
+        dbIndex: rec.index,
       };
     }
 
@@ -223,14 +235,15 @@ async function pickForExactMoves(
 }
 
 /**
- * Instantly picks a random unseen puzzle from the 443,267-puzzle static database
+ * Instantly picks a random unseen & unsolved puzzle from the 443,267-puzzle static database
  * via HTTP Range requests (4 KB chunks). Returns null if offline or exhausted.
  */
 export async function pickFromPuzzleDb(
   minMoves: number,
   maxMoves: number,
   existingKeys: Set<string>,
-  cardNumber = 1
+  cardNumber = 1,
+  solvedByMove?: Record<string, number[]>
 ): Promise<PuzzleCard | null> {
   const idx = await loadDbIndex();
   if (!idx) return null;
@@ -250,11 +263,15 @@ export async function pickFromPuzzleDb(
   shuffleInPlace(candidates);
 
   for (const m of candidates) {
+    const solvedSet = solvedByMove?.[String(m)]
+      ? new Set(solvedByMove[String(m)])
+      : undefined;
     const card = await pickForExactMoves(
       m,
       idx.counts[String(m)],
       existingKeys,
-      cardNumber
+      cardNumber,
+      solvedSet
     );
     if (card) return card;
   }

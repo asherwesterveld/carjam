@@ -19,6 +19,13 @@ import { SolutionCardBack } from './components/SolutionCardBack';
 import { DIFFICULTY_META, getDifficultyTier } from './engine/catalog';
 import { decodeBoard, encodeBoard } from './engine/codec';
 import { canonicalBoardKey } from './engine/generator';
+import {
+  createEmptyProgress,
+  loadProgress,
+  recordSolve,
+  saveProgress,
+  type ProgressData,
+} from './engine/progress';
 import { pickBulkFromPuzzleDb, pickFromPuzzleDb } from './engine/puzzleDb';
 import { solveBoard } from './engine/solver';
 import type { PuzzleCard } from './engine/types';
@@ -34,6 +41,11 @@ const GeneratorControls = lazy(() =>
 );
 const PrintSheet = lazy(() =>
   import('./components/PrintSheet').then((m) => ({ default: m.PrintSheet }))
+);
+const ProgressModal = lazy(() =>
+  import('./components/ProgressModal').then((m) => ({
+    default: m.ProgressModal,
+  }))
 );
 const SolutionModal = lazy(() =>
   import('./components/SolutionModal').then((m) => ({
@@ -281,7 +293,33 @@ export const App: React.FC = () => {
   const [previewSide, setPreviewSide] = useState<'front' | 'back'>('front');
   const [selectedCard, setSelectedCard] = useState<PuzzleCard | null>(null);
   const [showAbout, setShowAbout] = useState(false);
+  const [showProgress, setShowProgress] = useState(false);
+  const [progressData, setProgressData] = useState<ProgressData>(loadProgress);
+  const progressRef = useRef<ProgressData>(progressData);
+  progressRef.current = progressData;
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const handleCardSolved = useCallback(
+    (card: PuzzleCard, isCleanOptimal: boolean) => {
+      setProgressData((prev) => {
+        const next = recordSolve(prev, card, isCleanOptimal);
+        if (next !== prev) saveProgress(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleReplaceProgress = useCallback((next: ProgressData) => {
+    setProgressData(next);
+    saveProgress(next);
+  }, []);
+
+  const handleResetProgress = useCallback(() => {
+    const empty = createEmptyProgress();
+    setProgressData(empty);
+    saveProgress(empty);
+  }, []);
 
   // Print studio settings (printer calibration persisted in localStorage)
   const [printMode, setPrintMode] = useState<PrintMode>(() => initialPrint.printMode);
@@ -484,7 +522,7 @@ export const App: React.FC = () => {
       setProgress({ completed: 0, total: 1 });
 
       const seenCopy = new Set(singleSeenKeysRef.current);
-      pickFromPuzzleDb(11, 18, seenCopy, 1).then((dbCard) => {
+      pickFromPuzzleDb(11, 18, seenCopy, 1, progressRef.current.solvedDb).then((dbCard) => {
         if (reqId !== requestIdRef.current) return;
         if (dbCard) {
           recordSeenBoard(dbCard);
@@ -525,7 +563,13 @@ export const App: React.FC = () => {
 
     // Try the 443k-puzzle static DB first via 4 KB HTTP Range request (< 5ms)
     const seenCopy = new Set(singleSeenKeysRef.current);
-    pickFromPuzzleDb(targetMin, targetMax, seenCopy, 1).then((dbCard) => {
+    pickFromPuzzleDb(
+      targetMin,
+      targetMax,
+      seenCopy,
+      1,
+      progressRef.current.solvedDb
+    ).then((dbCard) => {
       if (reqId !== requestIdRef.current) return;
       if (dbCard) {
         recordSeenBoard(dbCard);
@@ -706,10 +750,16 @@ export const App: React.FC = () => {
     <div className={`app-root mode-${appMode}`}>
       {/* Top Mode Switcher Bar */}
       <header className="top-nav no-print">
-        <div className="top-nav-brand">
+        <button
+          type="button"
+          className="top-nav-brand"
+          onClick={() => setShowAbout(true)}
+          title="About Car Jam & Credits"
+          aria-label="About Car Jam and credits"
+        >
           <img src="/logo.svg" alt="Car Jam logo" className="brand-logo sm" />
           <span className="top-nav-title">Car Jam</span>
-        </div>
+        </button>
 
         <div className="top-nav-right">
           <nav className="mode-tabs" aria-label="App Mode">
@@ -731,11 +781,21 @@ export const App: React.FC = () => {
           <button
             type="button"
             className="about-icon-btn"
-            onClick={() => setShowAbout(true)}
-            title="About & Credits"
-            aria-label="About and credits"
+            onClick={() => setShowProgress(true)}
+            title="Your Progress & Stats"
+            aria-label="Your progress and stats"
           >
-            ?
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 16 16"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <rect x="1.5" y="9" width="3" height="5.5" rx="0.8" />
+              <rect x="6.5" y="5" width="3" height="9.5" rx="0.8" />
+              <rect x="11.5" y="1.5" width="3" height="13" rx="0.8" />
+            </svg>
           </button>
         </div>
       </header>
@@ -762,6 +822,7 @@ export const App: React.FC = () => {
           onCancel={cancelGeneration}
           onOpenSolution={(c) => setSelectedCard(c)}
           onLookupCode={handleLookupCode}
+          onCardSolved={handleCardSolved}
         />
       ) : (
         <div className="app-shell">
@@ -955,6 +1016,17 @@ export const App: React.FC = () => {
       {showAbout && (
         <Suspense fallback={null}>
           <AboutModal onClose={() => setShowAbout(false)} />
+        </Suspense>
+      )}
+
+      {showProgress && (
+        <Suspense fallback={null}>
+          <ProgressModal
+            progress={progressData}
+            onReplaceProgress={handleReplaceProgress}
+            onResetProgress={handleResetProgress}
+            onClose={() => setShowProgress(false)}
+          />
         </Suspense>
       )}
 
