@@ -502,30 +502,56 @@ export const ProgressModal: React.FC<ProgressModalProps> = ({
               <div className="browser-list">
                 {solvedBrowserRows
                   .slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
-                  .map((rec) => (
-                    <div key={rec.code} className="progress-replay-row">
-                      <div className="progress-replay-info">
-                        <strong>
-                          {rec.moves} mv
-                          {rec.dbIndex !== undefined ? ` · #${rec.dbIndex + 1}` : ''}
-                        </strong>
-                        {rec.optimal ? (
-                          <span className="browser-badge is-opt">★ Optimal</span>
-                        ) : (
-                          <span className="browser-badge is-solved">
-                            Best: {rec.bestMoves} mv (+{rec.bestMoves - rec.moves})
-                          </span>
-                        )}
+                  .map((rec) => {
+                    const rowKey =
+                      rec.code || `${rec.moves}:${rec.dbIndex ?? 'custom'}`;
+                    const isLoadingThis =
+                      !rec.code &&
+                      rec.dbIndex !== undefined &&
+                      loadingIdx === rec.dbIndex;
+                    return (
+                      <div key={rowKey} className="progress-replay-row">
+                        <div className="progress-replay-info">
+                          <strong>
+                            {rec.moves} mv
+                            {rec.dbIndex !== undefined
+                              ? ` · #${rec.dbIndex + 1}`
+                              : ''}
+                          </strong>
+                          {rec.optimal ? (
+                            <span className="browser-badge is-opt">
+                              ★ Optimal
+                            </span>
+                          ) : rec.bestMoves > 0 ? (
+                            <span className="browser-badge is-solved">
+                              Best: {rec.bestMoves} mv (+
+                              {rec.bestMoves - rec.moves})
+                            </span>
+                          ) : (
+                            <span className="browser-badge is-solved">
+                              Solved (needs ★)
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={isLoadingThis}
+                          onClick={async () => {
+                            if (rec.code) {
+                              onPlaySavedBoard(rec);
+                            } else if (rec.dbIndex !== undefined) {
+                              setLoadingIdx(rec.dbIndex);
+                              await onPlayDbBoard(rec.moves, rec.dbIndex);
+                              setLoadingIdx(null);
+                            }
+                          }}
+                        >
+                          {isLoadingThis ? '…' : 'Play'}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => onPlaySavedBoard(rec)}
-                      >
-                        Play
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
               </div>
             )}
 

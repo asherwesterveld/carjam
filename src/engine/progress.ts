@@ -293,12 +293,37 @@ export function getPreviousSolve(
 }
 
 /**
- * Returns all saved solve records (hardest first).
+ * Returns all solved boards, including legacy solvedDb entries recorded before bestByKey existed.
  */
 export function getAllSolves(progress: ProgressData): SolveRecord[] {
-  return Object.values(progress.bestByKey).filter(
+  const byKey = Object.values(progress.bestByKey).filter(
     (r) => r.moves >= MIN_TRACKED_MOVES
   );
+  const coveredDb = new Set<string>();
+  for (const r of byKey) {
+    if (r.dbIndex !== undefined) {
+      coveredDb.add(`${r.moves}:${r.dbIndex}`);
+    }
+  }
+
+  const out: SolveRecord[] = [...byKey];
+  for (const [mvStr, indices] of Object.entries(progress.solvedDb)) {
+    const moves = Number(mvStr);
+    if (!Number.isInteger(moves) || moves < MIN_TRACKED_MOVES || moves > 51) continue;
+    const optSet = new Set(progress.optimalDb[mvStr] ?? []);
+    for (const dbIndex of indices) {
+      if (coveredDb.has(`${moves}:${dbIndex}`)) continue;
+      const optimal = optSet.has(dbIndex);
+      out.push({
+        moves,
+        bestMoves: optimal ? moves : 0, // 0 indicates legacy solve without recorded move count
+        optimal,
+        code: '',
+        dbIndex,
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -308,8 +333,8 @@ export function getSolvesForTier(
   progress: ProgressData,
   tier: DifficultyTier
 ): SolveRecord[] {
-  return Object.values(progress.bestByKey).filter(
-    (r) => r.moves >= MIN_TRACKED_MOVES && getDifficultyTier(r.moves) === tier
+  return getAllSolves(progress).filter(
+    (r) => getDifficultyTier(r.moves) === tier
   );
 }
 
@@ -317,8 +342,8 @@ export function getSolvesForTier(
  * Returns solved boards that haven't achieved ★ Optimal yet (hardest first).
  */
 export function getNonOptimalSolves(progress: ProgressData): SolveRecord[] {
-  return Object.values(progress.bestByKey)
-    .filter((r) => !r.optimal && r.moves >= MIN_TRACKED_MOVES)
+  return getAllSolves(progress)
+    .filter((r) => !r.optimal)
     .sort((a, b) => b.moves - a.moves || b.bestMoves - a.bestMoves);
 }
 
