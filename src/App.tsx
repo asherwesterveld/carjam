@@ -19,6 +19,7 @@ import { SolutionCardBack } from './components/SolutionCardBack';
 import { DIFFICULTY_META, getDifficultyTier } from './engine/catalog';
 import { decodeBoard, encodeBoard } from './engine/codec';
 import { canonicalBoardKey } from './engine/generator';
+import { pickBulkFromPuzzleDb, pickFromPuzzleDb } from './engine/puzzleDb';
 import { solveBoard } from './engine/solver';
 import type { PuzzleCard } from './engine/types';
 import type { WorkerRequest, WorkerResponse } from './worker/generator.worker';
@@ -51,6 +52,30 @@ type AppMode = 'single' | 'bulk';
 // Hardcoded production base URL encoded into QR codes and share links.
 const QR_BASE_URL = 'https://carjam.asherwesterveld.com';
 const PRINT_PREFS_STORAGE_KEY = 'carjam_print_prefs_v1';
+const SEEN_BOARDS_STORAGE_KEY = 'carjam_seen_boards_v1';
+const MAX_PERSISTED_SEEN = 150;
+
+function loadSeenBoardKeys(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(SEEN_BOARDS_STORAGE_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr)
+      ? new Set(arr.filter((x): x is string => typeof x === 'string'))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSeenBoardKeys(keys: Set<string>): void {
+  try {
+    const recent = Array.from(keys).slice(-MAX_PERSISTED_SEEN);
+    window.localStorage.setItem(SEEN_BOARDS_STORAGE_KEY, JSON.stringify(recent));
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 interface StoredPrintPrefs {
   printMode?: PrintMode;
@@ -243,7 +268,11 @@ export const App: React.FC = () => {
 
   // Single-card companion state
   const [singleCard, setSingleCard] = useState<PuzzleCard | null>(initialUrlCard);
-  const singleSeenKeysRef = useRef<Set<string>>(new Set());
+  const singleSeenKeysRef = useRef<Set<string>>(loadSeenBoardKeys());
+  const recordSeenBoard = useCallback((card: PuzzleCard) => {
+    singleSeenKeysRef.current.add(canonicalBoardKey(card.board));
+    saveSeenBoardKeys(singleSeenKeysRef.current);
+  }, []);
   // Incremented ONLY when the user manually edits move controls in Single Card mode
   const [autoGenTick, setAutoGenTick] = useState(0);
 
@@ -354,17 +383,12 @@ export const App: React.FC = () => {
     showQrCodes,
   ]);
 
-  // Worker state
+  // Worker state (fallback when offline or DB exhausted for an exact move count)
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress] = useState({ completed: 0, total: 0 });
   const workerRef = useRef<Worker | null>(null);
   const requestIdRef = useRef(0);
-  const requestTargetRef = useRef<AppMode | 'prefetch'>('single');
-  const prefetchedSingleRef = useRef<{ spec: string; card: PuzzleCard } | null>(null);
-  const prefetchSpecRef = useRef<string>('');
-  const [prefetchVersion, setPrefetchVersion] = useState(0);
-
-  const currentSingleSpec = `${moveMode}:${exactMoves}:${minMoves}:${maxMoves}`;
+  const requestTargetRef = useRef<AppMode>('single');
 
   // Update page title when switching between Play and Bulk & Print
   useEffect(() => {
@@ -431,24 +455,14 @@ export const App: React.FC = () => {
       if (msg.requestId !== requestIdRef.current) return;
 
       if (msg.type === 'progress') {
-        if (requestTargetRef.current === 'prefetch') {
-          prefetchedSingleRef.current = {
-            spec: prefetchSpecRef.current,
-            card: msg.card,
-          };
-          return;
-        }
         if (requestTargetRef.current === 'single') {
-          singleSeenKeysRef.current.add(canonicalBoardKey(msg.card.board));
+          recordSeenBoard(msg.card);
           setSingleCard(msg.card);
         } else {
           setCards((prev) => [...prev, msg.card]);
         }
         setProgress({ completed: msg.completed, total: msg.total });
       } else if (msg.type === 'done') {
-        if (requestTargetRef.current === 'prefetch') {
-          return;
-        }
         setIsGenerating(false);
         if (msg.failedCount > 0 && !msg.cancelled) {
           setStatusNotice(
@@ -462,43 +476,43 @@ export const App: React.FC = () => {
 
     workerRef.current = worker;
 
-    // Only auto-generate a starter card if not opened via a QR/share link (?code=...)
+    // Only auto-load a starter card if not opened via a QR/share link (?code=...)
     if (!initialUrlCard) {
       const reqId = ++requestIdRef.current;
       requestTargetRef.current = 'single';
       setIsGenerating(true);
       setProgress({ completed: 0, total: 1 });
-      worker.postMessage({
-        type: 'generate',
-        requestId: reqId,
-        count: 1,
-        minMoves: 11,
-        maxMoves: 18,
-        pruneRedundant: true,
-        startCardNumber: 1,
-        existingKeys: [],
-      } satisfies WorkerRequest);
+
+      const seenCopy = new Set(singleSeenKeysRef.current);
+      pickFromPuzzleDb(11, 18, seenCopy, 1).then((dbCard) => {
+        if (reqId !== requestIdRef.current) return;
+        if (dbCard) {
+          recordSeenBoard(dbCard);
+          setSingleCard(dbCard);
+          setIsGenerating(false);
+          setProgress({ completed: 1, total: 1 });
+        } else if (workerRef.current) {
+          workerRef.current.postMessage({
+            type: 'generate',
+            requestId: reqId,
+            count: 1,
+            minMoves: 11,
+            maxMoves: 18,
+            pruneRedundant: true,
+            startCardNumber: 1,
+            existingKeys: Array.from(singleSeenKeysRef.current).slice(-MAX_PERSISTED_SEEN),
+          } satisfies WorkerRequest);
+        }
+      });
     }
 
     return () => {
       worker.terminate();
       workerRef.current = null;
     };
-  }, [initialUrlCard]);
+  }, [initialUrlCard, recordSeenBoard]);
 
   const generateSingleCard = useCallback(() => {
-    // Use prefetched card immediately if it matches the current difficulty/move target
-    const cached = prefetchedSingleRef.current;
-    if (cached && cached.spec === currentSingleSpec) {
-      prefetchedSingleRef.current = null;
-      singleSeenKeysRef.current.add(canonicalBoardKey(cached.card.board));
-      setStatusNotice(null);
-      setSingleCard(cached.card);
-      setPrefetchVersion((v) => v + 1);
-      return;
-    }
-
-    if (!workerRef.current) return;
     const reqId = ++requestIdRef.current;
     requestTargetRef.current = 'single';
 
@@ -509,43 +523,24 @@ export const App: React.FC = () => {
     setIsGenerating(true);
     setProgress({ completed: 0, total: 1 });
 
-    // Keep recent 40 keys to avoid immediate repeats
-    const recentKeys = Array.from(singleSeenKeysRef.current).slice(-40);
-
-    workerRef.current.postMessage({
-      type: 'generate',
-      requestId: reqId,
-      count: 1,
-      minMoves: targetMin,
-      maxMoves: targetMax,
-      pruneRedundant: true,
-      startCardNumber: 1,
-      existingKeys: recentKeys,
-    } satisfies WorkerRequest);
-  }, [currentSingleSpec, exactMoves, maxMoves, minMoves, moveMode]);
-
-  // Silently prefetch 1 next card in the background so clicking "New Game" is instant (0ms)
-  useEffect(() => {
-    if (appMode !== 'single' || !singleCard || isGenerating || !workerRef.current) {
-      return;
-    }
-    if (prefetchedSingleRef.current?.spec === currentSingleSpec) {
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      if (!workerRef.current || prefetchedSingleRef.current?.spec === currentSingleSpec) {
+    // Try the 443k-puzzle static DB first via 4 KB HTTP Range request (< 5ms)
+    const seenCopy = new Set(singleSeenKeysRef.current);
+    pickFromPuzzleDb(targetMin, targetMax, seenCopy, 1).then((dbCard) => {
+      if (reqId !== requestIdRef.current) return;
+      if (dbCard) {
+        recordSeenBoard(dbCard);
+        setSingleCard(dbCard);
+        setIsGenerating(false);
+        setProgress({ completed: 1, total: 1 });
         return;
       }
-      const reqId = ++requestIdRef.current;
-      requestTargetRef.current = 'prefetch';
-      prefetchSpecRef.current = currentSingleSpec;
 
-      const targetMin = moveMode === 'exact' ? exactMoves : minMoves;
-      const targetMax = moveMode === 'exact' ? exactMoves : maxMoves;
-      const recentKeys = Array.from(singleSeenKeysRef.current).slice(-40);
-      recentKeys.push(canonicalBoardKey(singleCard.board));
-
+      // Offline or exhausted exact count: fall back seamlessly to live Web Worker
+      if (!workerRef.current) {
+        setIsGenerating(false);
+        return;
+      }
+      const recentKeys = Array.from(singleSeenKeysRef.current).slice(-MAX_PERSISTED_SEEN);
       workerRef.current.postMessage({
         type: 'generate',
         requestId: reqId,
@@ -556,20 +551,8 @@ export const App: React.FC = () => {
         startCardNumber: 1,
         existingKeys: recentKeys,
       } satisfies WorkerRequest);
-    }, 350);
-
-    return () => window.clearTimeout(timer);
-  }, [
-    appMode,
-    singleCard,
-    isGenerating,
-    currentSingleSpec,
-    prefetchVersion,
-    moveMode,
-    exactMoves,
-    minMoves,
-    maxMoves,
-  ]);
+    });
+  }, [exactMoves, maxMoves, minMoves, moveMode, recordSeenBoard]);
 
   // Auto-generate a new single card ONLY when the user edits move controls
   useEffect(() => {
@@ -577,7 +560,7 @@ export const App: React.FC = () => {
 
     const timer = window.setTimeout(() => {
       generateSingleCard();
-    }, 300);
+    }, 250);
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -585,8 +568,6 @@ export const App: React.FC = () => {
 
   const startBulkGeneration = useCallback(
     (append: boolean) => {
-      if (!workerRef.current) return;
-
       const reqId = ++requestIdRef.current;
       requestTargetRef.current = 'bulk';
       const targetMin = moveMode === 'exact' ? exactMoves : minMoves;
@@ -601,19 +582,41 @@ export const App: React.FC = () => {
       setIsGenerating(true);
       setProgress({ completed: 0, total: count });
 
-      const existingKeys = baseCards.map((c) => canonicalBoardKey(c.board));
+      const existingKeys = new Set(baseCards.map((c) => canonicalBoardKey(c.board)));
       const nextCardNum = append ? baseCards.length + 1 : 1;
 
-      workerRef.current.postMessage({
-        type: 'generate',
-        requestId: reqId,
-        count,
-        minMoves: targetMin,
-        maxMoves: targetMax,
-        pruneRedundant: true,
-        startCardNumber: nextCardNum,
-        existingKeys,
-      } satisfies WorkerRequest);
+      pickBulkFromPuzzleDb(count, targetMin, targetMax, existingKeys, nextCardNum).then(
+        (dbCards) => {
+          if (reqId !== requestIdRef.current) return;
+
+          if (dbCards.length > 0) {
+            setCards(append ? [...baseCards, ...dbCards] : dbCards);
+            setProgress({ completed: dbCards.length, total: count });
+          }
+
+          const remaining = count - dbCards.length;
+          if (remaining <= 0) {
+            setIsGenerating(false);
+            return;
+          }
+
+          // Top up any remaining cards via live Web Worker (e.g. offline or >1 card at exact 51 moves)
+          if (!workerRef.current) {
+            setIsGenerating(false);
+            return;
+          }
+          workerRef.current.postMessage({
+            type: 'generate',
+            requestId: reqId,
+            count: remaining,
+            minMoves: targetMin,
+            maxMoves: targetMax,
+            pruneRedundant: true,
+            startCardNumber: nextCardNum + dbCards.length,
+            existingKeys: Array.from(existingKeys),
+          } satisfies WorkerRequest);
+        }
+      );
     },
     [
       cards,

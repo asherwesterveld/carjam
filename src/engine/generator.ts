@@ -40,7 +40,32 @@ export function canonicalBoardKey(board: Board): string {
   return parts.join('|');
 }
 
-function assignOfficialIds(pieces: RawPiece[]): Board {
+/**
+ * Extracts the structural track topology (ignoring exact slide positions along tracks)
+ * from a canonicalBoardKey string so decks avoid reusing the same topology.
+ */
+export function topologyKeyFromCanonical(canonicalKey: string): string {
+  const parts = canonicalKey.split('|').map((part) => {
+    if (part[0] === 'X') return 'X';
+    // Format: <len><H|V><row><col>
+    return part[1] === 'H' ? `${part[0]}H${part[2]}` : `${part[0]}V${part[3]}`;
+  });
+  parts.sort();
+  return parts.join(',');
+}
+
+function shuffleArray<T>(arr: readonly T[]): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = copy[i];
+    copy[i] = copy[j];
+    copy[j] = tmp;
+  }
+  return copy;
+}
+
+function assignOfficialIds(pieces: RawPiece[], randomizeColors = false): Board {
   const hero = pieces.find((p) => p.isHero);
   if (!hero) throw new Error('Missing hero piece');
 
@@ -50,6 +75,9 @@ function assignOfficialIds(pieces: RawPiece[]): Board {
   const trucks = pieces
     .filter((p) => !p.isHero && p.length === 3)
     .sort((a, b) => a.row - b.row || a.col - b.col);
+
+  const carIds = randomizeColors ? shuffleArray(CAR_IDS) : CAR_IDS;
+  const truckIds = randomizeColors ? shuffleArray(TRUCK_IDS) : TRUCK_IDS;
 
   const vehicles: Vehicle[] = [
     {
@@ -63,7 +91,7 @@ function assignOfficialIds(pieces: RawPiece[]): Board {
 
   cars.forEach((p, idx) => {
     vehicles.push({
-      id: CAR_IDS[idx],
+      id: carIds[idx],
       row: p.row,
       col: p.col,
       length: 2,
@@ -73,7 +101,7 @@ function assignOfficialIds(pieces: RawPiece[]): Board {
 
   trucks.forEach((p, idx) => {
     vehicles.push({
-      id: TRUCK_IDS[idx],
+      id: truckIds[idx],
       row: p.row,
       col: p.col,
       length: 3,
@@ -264,12 +292,18 @@ function pruneRedundantPieces(pieces: RawPiece[], targetMoves: number): RawPiece
 
   while (changed) {
     changed = false;
-    for (let i = current.length - 1; i >= 1; i--) {
+    // Shuffle removal order so mutually redundant pieces are pruned unbiasedly
+    const indices = shuffleArray(
+      Array.from({ length: current.length - 1 }, (_, k) => k + 1)
+    );
+    for (const i of indices) {
+      if (i >= current.length) continue;
       const candidate = current.filter((_, idx) => idx !== i);
       const sol = solveBoard(assignOfficialIds(candidate), 40000);
       if (sol.solvable && sol.moveCount === targetMoves) {
         current = candidate;
         changed = true;
+        break;
       }
     }
   }
@@ -318,11 +352,28 @@ function parseLayoutSeed(layout: string): RawPiece[] {
   return pieces;
 }
 
-// High-depth structural seed (Fogleman 51-move 6x6 cluster) used as a live mutation
-// starting basin when generating rare 35–51 move Expert/Grand Master puzzles.
-const HIGH_DEPTH_SEEDS: RawPiece[][] = [
-  parseLayoutSeed('GBBoLoGHIoLMGHIAAMCCCKoMooJKDDEEJFFo'),
-];
+// 14 verified, structurally distinct zero-wall high-depth 6x6 basins (38–51 moves,
+// 10–13 pieces, ThinkFun physical limits) used as diverse mutation starting points
+// for rare Expert & Grand Master move counts so cards never collapse to one layout.
+const HIGH_DEPTH_SEEDS: Array<{ moves: number; pieces: RawPiece[] }> = [
+  { moves: 51, layout: 'GBBoLoGHIoLMGHIAAMCCCKoMooJKDDEEJFFo' },
+  { moves: 50, layout: 'ooIBBBooIKooAAJKoLCCJDDLGHEEoLGHFFoo' },
+  { moves: 49, layout: 'BBBKLMHCCKLMHoAALMDDJooooIJEEooIFFGG' },
+  { moves: 47, layout: 'GoCCCoGKKEoJAABEoJooBFFJooDHHoooDIII' },
+  { moves: 44, layout: 'BBBGGJoooooJLKAAoJLKDDHHLoICEEFFICoo' },
+  { moves: 44, layout: 'BBBooEooKCoEAAKCoEoHFFGGoHDIIoooDoJJ' },
+  { moves: 43, layout: 'ICCCooIoBDooAABDoFoGGHHFoJEKKFoJEooo' },
+  { moves: 41, layout: 'HoBBGoHCLoGJHCLAAJooIIIJooEDKKFFEDoo' },
+  { moves: 41, layout: 'ooBCCCooBooFAAEDoFGGEDLFHIJJLoHIKKKo' },
+  { moves: 40, layout: 'ooDCCCooDoooAAFIooKKFIoHBEJJoHBEGGGH' },
+  { moves: 39, layout: 'ooBCCCooBooJAADEoJFFDEKJoGHHKooGIIIo' },
+  { moves: 38, layout: 'JBBoKoJoCoKHJoCAAHLLLEoHooDEFFGGDoII' },
+  { moves: 38, layout: 'ooBJJJooBoooAADEooFFDEoCoGoHHCoGIIIC' },
+  { moves: 38, layout: 'EBBBCCEFLLoDEFAAoDGGIHHDooIMJJoKKMoo' },
+].map((entry) => ({
+  moves: entry.moves,
+  pieces: parseLayoutSeed(entry.layout),
+}));
 
 /**
  * Computes evenly distributed target buckets across [minMoves, maxMoves]
@@ -373,8 +424,9 @@ export function generatePuzzle(
   const maxMoves = Math.max(minMoves, Math.min(51, Math.floor(options.maxMoves)));
   const prune = options.pruneRedundant ?? true;
 
-  // Use Component Reverse-BFS whenever targeting 15+ moves (dramatically faster for Expert & Grand Master)
-  if (minMoves >= 15) {
+  // Use pure fresh random Forward-BFS for 1–23 moves (100% unique fresh topologies),
+  // and multi-basin Component Reverse-BFS for 24–51 moves (fast & diverse for Expert/GM).
+  if (minMoves >= 24) {
     return generateWithReverseBfs(
       minMoves,
       maxMoves,
@@ -386,21 +438,23 @@ export function generatePuzzle(
     );
   }
 
-  const maxAttempts = options.maxAttempts ?? 2500;
+  const maxAttempts = options.maxAttempts ?? (minMoves >= 18 ? 3000 : 2500);
+  const solveCap = minMoves >= 18 ? 22000 : 40000;
 
   const desiredPieceCount = () => {
-    if (maxMoves <= 8) return 6 + randInt(4); // 6..9
-    return 8 + randInt(5); // 8..12
+    if (maxMoves <= 8) return 6 + randInt(5); // 6..10
+    if (maxMoves <= 16) return 8 + randInt(5); // 8..12
+    return 10 + randInt(5); // 10..14
   };
 
   let currentPieces = createRandomBoard(desiredPieceCount());
-  let currentSol = solveBoard(assignOfficialIds(currentPieces), 60000);
+  let currentSol = solveBoard(assignOfficialIds(currentPieces), solveCap);
   let currentDist = currentSol.solvable
     ? distanceToRange(currentSol.moveCount, minMoves, maxMoves)
     : 999;
 
   let stagnant = 0;
-  const restartLimit = 100;
+  const restartLimit = minMoves >= 18 ? 85 : 100;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (shouldAbort?.()) return null;
@@ -421,7 +475,7 @@ export function generatePuzzle(
 
     if (!currentSol.solvable || stagnant >= restartLimit) {
       currentPieces = createRandomBoard(desiredPieceCount());
-      currentSol = solveBoard(assignOfficialIds(currentPieces), 60000);
+      currentSol = solveBoard(assignOfficialIds(currentPieces), solveCap);
       currentDist = currentSol.solvable
         ? distanceToRange(currentSol.moveCount, minMoves, maxMoves)
         : 999;
@@ -430,7 +484,7 @@ export function generatePuzzle(
     }
 
     const candidatePieces = mutatePieces(currentPieces);
-    const candidateSol = solveBoard(assignOfficialIds(candidatePieces), 60000);
+    const candidateSol = solveBoard(assignOfficialIds(candidatePieces), solveCap);
 
     if (!candidateSol.solvable || candidateSol.moveCount === 0) {
       stagnant++;
@@ -446,7 +500,7 @@ export function generatePuzzle(
     const accept =
       candidateDist < currentDist ||
       (candidateDist === currentDist && Math.random() < 0.5) ||
-      (candidateDist <= currentDist + 3 && Math.random() < 0.08);
+      (candidateDist <= currentDist + 3 && Math.random() < 0.1);
 
     if (accept) {
       if (candidateDist < currentDist) stagnant = 0;
@@ -457,6 +511,19 @@ export function generatePuzzle(
     } else {
       stagnant++;
     }
+  }
+
+  // Fallback for stubborn 18–23 move targets: hand off to Reverse-BFS
+  if (minMoves >= 18 && !shouldAbort?.()) {
+    return generateWithReverseBfs(
+      minMoves,
+      maxMoves,
+      prune,
+      cardNumber,
+      existingKeys,
+      shouldAbort,
+      400
+    );
   }
 
   return null;
@@ -479,15 +546,18 @@ function finalizeCandidate(
   maxMoves: number,
   prune: boolean,
   cardNumber: number,
-  existingKeys?: Set<string>
+  existingKeys?: Set<string>,
+  avoidTopologies?: Set<string>
 ): PuzzleCard | null {
   const finalPieces = prune
     ? pruneRedundantPieces(pieces, expectedMoves)
     : pieces;
-  const finalBoard = assignOfficialIds(finalPieces);
+  // Randomize ThinkFun vehicle colors/IDs on the finalized board so top-left isn't always A/O
+  const finalBoard = assignOfficialIds(finalPieces, true);
   const key = canonicalBoardKey(finalBoard);
 
   if (existingKeys?.has(key)) return null;
+  if (avoidTopologies?.has(topologyKeyFromCanonical(key))) return null;
 
   const finalSol = solveBoard(finalBoard, 150000);
   if (
@@ -521,38 +591,55 @@ function generateWithReverseBfs(
   maxAttemptsOverride?: number
 ): PuzzleCard | null {
   const isGrandMaster = minMoves >= 34;
-  const maxAttempts = maxAttemptsOverride ?? (isGrandMaster ? 1500 : 1600);
-  const restartLimit = isGrandMaster ? 45 : 40;
-  // Tight 12–15 piece boards have compact, deep components (usually 150–6,000 states),
-  // so capping at 8,000 keeps every Reverse-BFS evaluation ~0.5–2ms!
+  const maxAttempts = maxAttemptsOverride ?? (isGrandMaster ? 1500 : 1400);
+  const restartLimit = isGrandMaster ? 40 : 35;
   const stateCap = 8000;
 
-  // For rare 34–51 move puzzles (or as a fallback after fresh attempts for 22–33 moves),
-  // seed via live random mutations of high-depth structural basins so every card is distinct and fast.
+  // Build topology set from existingKeys so multi-card decks & consecutive games
+  // strongly prefer completely different board topologies before ever reusing one.
+  const seenTopologies = new Set<string>();
+  if (existingKeys) {
+    for (const k of existingKeys) {
+      seenTopologies.add(topologyKeyFromCanonical(k));
+    }
+  }
+
+  // Pick eligible basins with enough depth headroom for the target move count
+  const eligibleBasins = HIGH_DEPTH_SEEDS.filter(
+    (s) => s.moves >= Math.min(47, minMoves - 2)
+  );
+  const basinPool = eligibleBasins.length > 0 ? eligibleBasins : HIGH_DEPTH_SEEDS;
+  // Shuffle basin order so consecutive runs explore all basins uniformly
+  let shuffledBasins = shuffleArray(basinPool);
+  let basinCursor = 0;
+
   const seedBoard = (attempt: number) => {
+    // For < 34 moves, try fresh random boards first; only mix in heavily mutated
+    // diverse basins if fresh starts haven't hit yet.
     const useBasin =
-      HIGH_DEPTH_SEEDS.length > 0 &&
-      (isGrandMaster || (minMoves >= 22 && attempt >= 60));
+      isGrandMaster || (minMoves >= 24 && attempt >= 45);
 
     if (useBasin) {
-      const base = HIGH_DEPTH_SEEDS[randInt(HIGH_DEPTH_SEEDS.length)].map((p) => ({
-        ...p,
-      }));
+      if (basinCursor >= shuffledBasins.length) {
+        shuffledBasins = shuffleArray(basinPool);
+        basinCursor = 0;
+      }
+      const chosen = shuffledBasins[basinCursor++];
+      const base = chosen.pieces.map((p) => ({ ...p }));
+      // Always apply at least 1 mutation (never emit an unmutated seed!)
       const numMutations =
         minMoves >= 48
-          ? attempt < 3
-            ? randInt(2)
-            : 1 + randInt(2)
+          ? 1 + randInt(2) // 1–2 mutations for ultra-rare 48–51 moves
           : isGrandMaster
-            ? 1 + randInt(3)
-            : 3 + randInt(4); // Heavy 3–6 piece mutations for 22–33 move variety
+            ? 2 + randInt(3) // 2–4 mutations for 34–47 moves
+            : 3 + randInt(5); // 3–7 heavy mutations for 24–33 moves
       let mutated = base;
       for (let m = 0; m < numMutations; m++) {
         mutated = mutatePieces(mutated, false);
       }
       return mutated;
     }
-    const targetPieces = 10 + randInt(4); // 10..13
+    const targetPieces = 11 + randInt(4); // 11..14
     return createRandomBoard(targetPieces, 4);
   };
 
@@ -567,6 +654,9 @@ function generateWithReverseBfs(
   let bestDepth = currentRes.maxDepth;
   let stagnant = 0;
 
+  // Enforce fresh topology during early attempts, then relax quickly so high-move targets stay fast
+  const strictTopoUntil = minMoves >= 46 ? 15 : 60;
+
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     if (shouldAbort?.()) return null;
 
@@ -579,7 +669,8 @@ function generateWithReverseBfs(
         maxMoves,
         prune,
         cardNumber,
-        existingKeys
+        existingKeys,
+        attempt < strictTopoUntil ? seenTopologies : undefined
       );
       if (card) return card;
       stagnant = restartLimit;

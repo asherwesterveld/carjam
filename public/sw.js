@@ -3,8 +3,8 @@
  * - Pages (navigations): network-first, falling back to cache for offline play
  * - Other same-origin static files: stale-while-revalidate
  */
-const CACHE = 'carjam-v1';
-const SHELL = ['/', '/print', '/logo.svg', '/manifest.webmanifest'];
+const CACHE = 'carjam-v2';
+const SHELL = ['/', '/print', '/logo.svg', '/manifest.webmanifest', '/db/index.json'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -32,6 +32,11 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  // Let HTTP Range requests for /db/*.bin go straight to CDN (Cache API rejects 206 Partial Content)
+  if (url.pathname.startsWith('/db/') && url.pathname.endsWith('.bin')) {
+    return;
+  }
 
   // Pages: network-first so deploys show up immediately; cache fallback when offline
   if (req.mode === 'navigate') {
